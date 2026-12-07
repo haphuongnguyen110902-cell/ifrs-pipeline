@@ -16,8 +16,6 @@ CREATE TABLE IF NOT EXISTS precedent_transaction (
     ev_sales        NUMERIC,
     ev_ebitda       NUMERIC,
     ev_ebitda_is_estimate BOOLEAN DEFAULT FALSE,
-    current_trading_comps_ev_sales_median NUMERIC,
-    implied_control_premium_pct NUMERIC,
     source          TEXT,
     computed_at     TIMESTAMP DEFAULT now(),
     UNIQUE(deal, announced)

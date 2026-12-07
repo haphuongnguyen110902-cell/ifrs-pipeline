@@ -7,8 +7,16 @@ Precedent transactions - the third leg of the DCF / trading comps /
 precedent transactions "valuation triangle" every real valuation
 presentation includes (see ROADMAP.md Phase 4). Curated, real,
 publicly-announced M&A deals in the same sectors as this project's
-universe, with implied multiples computed from DISCLOSED figures and
-compared against the current trading comps range from 19_valuation.py.
+universe, with implied multiples computed from DISCLOSED figures.
+
+WHY no premium against today's trading comps
+--------------------------------------------
+A control premium is the offer price over the target's own share price
+before the offer. This script used to show a deal's EV/Sales over today's
+median EV/Sales of listed peers under that name: a multiple from 2019 or
+2023 against one from today, with the acquirer itself among the peers. It
+gave GrandVision -33%, where EssilorLuxottica's announcement of 31 July
+2019 states a premium of 33.1%.
 
 WHY curated and static, not scraped/automated
 -----------------------------------------------
@@ -42,19 +50,12 @@ Usage:
     python scripts/20_precedents.py --no-db
 """
 import argparse
-import importlib.util
 import os
-import sys
 from pathlib import Path
 
 import pandas as pd
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
-
-_THIS_DIR = Path(__file__).parent
-_val_spec = importlib.util.spec_from_file_location("valuation_19", _THIS_DIR / "19_valuation.py")
-val19 = importlib.util.module_from_spec(_val_spec)
-_val_spec.loader.exec_module(val19)
 
 PRECEDENT_SCHEMA = Path(__file__).parent.parent / "sql" / "schema_precedents.sql"
 
@@ -107,29 +108,6 @@ def build_precedents_table() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def compare_to_trading_comps(precedents: pd.DataFrame, comps: pd.DataFrame) -> pd.DataFrame:
-    """For each precedent deal's sector, show the current trading comps
-    median EV/Sales alongside the precedent's own multiple - precedent
-    deals typically trade at a PREMIUM to trading comps (control premium
-    for acquiring 100% vs. buying a minority stake on the public market),
-    so seeing them side by side, not the precedent multiple alone, is
-    the actual analytical point."""
-    precedents = precedents.copy()
-    trading_median = []
-    for _, row in precedents.iterrows():
-        sector_comps = comps[comps["sector"] == row["sector"]] if "sector" in comps.columns else pd.DataFrame()
-        if sector_comps.empty or "ev_sales" not in sector_comps.columns:
-            trading_median.append(None)
-        else:
-            trading_median.append(sector_comps["ev_sales"].median())
-    precedents["current_trading_comps_ev_sales_median"] = trading_median
-    precedents["implied_control_premium_pct"] = [
-        (p / t - 1) * 100 if pd.notna(p) and pd.notna(t) and t else None
-        for p, t in zip(precedents["ev_sales"], trading_median)
-    ]
-    return precedents
-
-
 # ---------------------------------------------------------------- persistence
 
 def ensure_precedents_table(engine):
@@ -140,28 +118,28 @@ def ensure_precedents_table(engine):
 
 def save_to_db(engine, precedents: pd.DataFrame) -> int:
     rows_written = 0
+    precedents = precedents.astype(object).where(precedents.notna(), None)  # a missing multiple is NULL, not NaN
     with engine.begin() as conn:
         for _, r in precedents.iterrows():
             conn.execute(text("""
                 INSERT INTO precedent_transaction
                     (deal, announced, sector, acquirer, target, ev_eur_m, revenue_eur_m,
-                     ebitda_eur_m, ev_sales, ev_ebitda, ev_ebitda_is_estimate,
-                     current_trading_comps_ev_sales_median, implied_control_premium_pct,
-                     source, computed_at)
+                     ebitda_eur_m, ev_sales, ev_ebitda, ev_ebitda_is_estimate, source, computed_at)
                 VALUES
                     (:deal, :announced, :sector, :acquirer, :target, :ev, :rev, :ebitda,
-                     :evsales, :evebitda, :isest, :tradmed, :premium, :source, now())
+                     :evsales, :evebitda, :isest, :source, now())
                 ON CONFLICT (deal, announced)
-                DO UPDATE SET current_trading_comps_ev_sales_median = EXCLUDED.current_trading_comps_ev_sales_median,
-                              implied_control_premium_pct = EXCLUDED.implied_control_premium_pct,
-                              computed_at = now()
+                DO UPDATE SET sector = EXCLUDED.sector, acquirer = EXCLUDED.acquirer, target = EXCLUDED.target,
+                              ev_eur_m = EXCLUDED.ev_eur_m, revenue_eur_m = EXCLUDED.revenue_eur_m,
+                              ebitda_eur_m = EXCLUDED.ebitda_eur_m, ev_sales = EXCLUDED.ev_sales,
+                              ev_ebitda = EXCLUDED.ev_ebitda, ev_ebitda_is_estimate = EXCLUDED.ev_ebitda_is_estimate,
+                              source = EXCLUDED.source, computed_at = now()
             """), {
                 "deal": r["deal"], "announced": r["announced"], "sector": r["sector"],
                 "acquirer": r["acquirer"], "target": r["target"], "ev": r["ev_eur_m"],
                 "rev": r["revenue_eur_m"], "ebitda": r["ebitda_eur_m"], "evsales": r["ev_sales"],
                 "evebitda": r["ev_ebitda"], "isest": bool(r["ev_ebitda_is_estimate"]),
-                "tradmed": r.get("current_trading_comps_ev_sales_median"),
-                "premium": r.get("implied_control_premium_pct"), "source": r["source"],
+                "source": r["source"],
             })
             rows_written += 1
     return rows_written
@@ -183,36 +161,21 @@ if __name__ == "__main__":
 
     precedents = build_precedents_table()
 
-    comps = pd.DataFrame()
     engine = None
     if not args.no_db:
         load_dotenv()
         db_url = os.environ.get("DATABASE_URL")
         if db_url:
             engine = create_engine(db_url)
-            try:
-                comps = pd.read_sql(text(
-                    "SELECT company, sector, ev_sales FROM valuation "
-                    "WHERE ev_sales IS NOT NULL"
-                ), engine)
-            except Exception as e:
-                print(f"Could not load trading comps for comparison ({e}) - "
-                      f"showing precedent multiples alone. Run 19_valuation.py first.")
-
-    precedents = compare_to_trading_comps(precedents, comps)
 
     print(f"{'Deal':38s} {'Announced':>11s} {'EV (EURm)':>10s} {'EV/Sales':>9s} "
-          f"{'EV/EBITDA':>10s} {'Trading Med.':>12s} {'Premium':>9s}")
+          f"{'EV/EBITDA':>10s}")
     for _, r in precedents.iterrows():
         evsales_str = f"{r['ev_sales']:.1f}x" if pd.notna(r.get("ev_sales")) else "n/a"
         evebitda_str = f"{r['ev_ebitda']:.1f}x*" if r.get("ev_ebitda_is_estimate") and pd.notna(r.get("ev_ebitda")) \
             else (f"{r['ev_ebitda']:.1f}x" if pd.notna(r.get("ev_ebitda")) else "n/a")
-        tradmed_str = (f"{r['current_trading_comps_ev_sales_median']:.1f}x"
-                       if pd.notna(r.get("current_trading_comps_ev_sales_median")) else "n/a")
-        prem_str = (f"{r['implied_control_premium_pct']:+.0f}%"
-                    if pd.notna(r.get("implied_control_premium_pct")) else "n/a")
         print(f"{r['deal']:38s} {r['announced']:>11s} {r['ev_eur_m']:>10,.0f} {evsales_str:>9s} "
-              f"{evebitda_str:>10s} {tradmed_str:>12s} {prem_str:>9s}")
+              f"{evebitda_str:>10s}")
     print("\n* = analyst estimate, not company-disclosed")
     print("\nSources:")
     for _, r in precedents.iterrows():
