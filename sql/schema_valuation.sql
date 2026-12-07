@@ -62,3 +62,7 @@ ALTER TABLE valuation ADD COLUMN IF NOT EXISTS ev_ebit_sector_median NUMERIC;
 ALTER TABLE valuation ADD COLUMN IF NOT EXISTS n_peers_ebit_in_sector INTEGER;
 ALTER TABLE valuation ADD COLUMN IF NOT EXISTS implied_ev_from_peers_ebit NUMERIC;
 ALTER TABLE valuation ADD COLUMN IF NOT EXISTS premium_vs_peers_ebit_pct NUMERIC;
+
+-- Non-controlling interests at book value, part of ev_eur since 2026-12-07 (EBITDA counts 100% of every subsidiary).
+-- NULL = the company's statements show none and do not prove there are none; none is then counted.
+ALTER TABLE valuation ADD COLUMN IF NOT EXISTS nci_eur NUMERIC;

@@ -511,6 +511,29 @@ def get_best(wide: pd.DataFrame, *names: str) -> pd.Series:
     return result
 
 
+# How far the printed balance sheet may miss adding up because each line is rounded (Arjo 2025, SEK millions:
+# 14,977 - 3,757 - 3,762 - 7,457 = 1), as a share of total equity and liabilities.
+BALANCE_ROUNDING = 0.0002
+
+
+def non_controlling_interests(wide: pd.DataFrame) -> pd.Series:
+    """The equity that belongs to the subsidiaries' other owners (IAS 1.54(q)), signed, for the bridge between
+    enterprise value and the owners' equity. In order:
+      1. the line the company prints;
+      2. total equity less the owners' equity, where it prints both;
+      3. zero, where the printed balance sheet leaves no room for any: total equity and liabilities = liabilities +
+         the owners' equity (Arjo and JM print the owners' equity as their only equity line).
+    Blank otherwise - never assumed to be zero. (3) was checked on the 181 company-years that print both their
+    non-controlling interests and these totals: it never gave zero where a figure was printed."""
+    owners = get_col(wide, "equity_attributable_to_owners_of_parent")
+    nci = get_col(wide, "noncontrolling_interests").combine_first(get_col(wide, "equity") - owners)
+    total = get_col(wide, "equity_and_liabilities")
+    liabilities = get_col(wide, "liabilities").combine_first(
+        get_col(wide, "noncurrent_liabilities") + get_col(wide, "current_liabilities"))
+    no_room = (total - liabilities - owners).abs() <= BALANCE_ROUNDING * total.abs()
+    return nci.mask(nci.isna() & no_room, 0.0)
+
+
 # ---------------------------------------------------------------- compute
 
 PAYABLES_CONCEPTS = (
@@ -653,7 +676,7 @@ def source_concepts_for(ratio_name: str, row) -> list | None:
 # DPO came out 20% too high. These use every figure as originally reported in that year's own report; margins, tax
 # rate and growth keep the restated, like-for-like figures.
 AS_REPORTED_COLUMNS = ("dso", "dio", "dpo", "ccc", "roic", "roe", "cash_conversion", "net_debt_ebitda_proxy",
-                       "_payables_basis", "_equity_basis", "_net_debt", "_debt_basis", "_ebitda", "_da_total",
+                       "_payables_basis", "_equity_basis", "_net_debt", "_nci", "_debt_basis", "_ebitda", "_da_total",
                        "_da_basis", "_receivables", "_inventories", "_payables", "_ebit_not_positive")
 
 
@@ -827,6 +850,7 @@ def _compute_ratios(wide: pd.DataFrame) -> pd.DataFrame:
     # blank unless debt lines are stored on both sides; NaN stays NaN: debt unknown -> net debt unknown
     net_debt = debt["financial_debt"].where(debt["complete"]) - cash     # no cash line stored: blank, never gross debt
     r["_net_debt"] = net_debt
+    r["_nci"] = non_controlling_interests(wide)      # enterprise value's other claim (19_valuation, 22_dcf)
     r["_debt_basis"] = debt["basis"].where(debt["complete"], "incomplete: " + debt["basis"])   # audit trail
 
     # --- ROIC ---
