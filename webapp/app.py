@@ -192,8 +192,7 @@ def load_backtest(_engine, company_id: int):
 def load_precedents(_engine):
     return pd.read_sql(text(
         "SELECT deal, sector, acquirer, target, announced, ev_eur_m, ev_sales, ev_ebitda, "
-        "ev_ebitda_is_estimate, current_trading_comps_ev_sales_median, "
-        "implied_control_premium_pct, source FROM precedent_transaction ORDER BY announced DESC"
+        "ev_ebitda_is_estimate, source FROM precedent_transaction ORDER BY announced DESC"
     ), _engine)
 
 
@@ -713,15 +712,10 @@ def render_precedents(df: pd.DataFrame):
         lambda row: (f"{row['ev_ebitda']:.1f}x" + (" (est.)" if row["ev_ebitda_is_estimate"] else ""))
         if pd.notna(row["ev_ebitda"]) else "n/a", axis=1)
     display["ev_sales"] = display["ev_sales"].apply(lambda v: f"{v:.1f}x" if pd.notna(v) else "n/a")
-    display["current_trading_comps_ev_sales_median"] = display["current_trading_comps_ev_sales_median"].apply(
-        lambda v: f"{v:.1f}x" if pd.notna(v) else "n/a")
-    display["implied_control_premium_pct"] = display["implied_control_premium_pct"].apply(
-        lambda v: f"{v:+.0f}%" if pd.notna(v) else "n/a")
     display = display.drop(columns=["ev_ebitda_is_estimate"]).rename(columns={
         "deal": "Deal", "sector": "Sector", "acquirer": "Acquirer", "target": "Target",
         "announced": "Announced", "ev_eur_m": "EV", "ev_sales": "EV/Sales",
-        "ev_ebitda": "EV/EBITDA", "current_trading_comps_ev_sales_median": "Current peers' EV/Sales",
-        "implied_control_premium_pct": "Implied Control Premium", "source": "Source",
+        "ev_ebitda": "EV/EBITDA", "source": "Source",
     })
     st.dataframe(display, width="stretch", hide_index=True)
 
