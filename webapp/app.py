@@ -436,6 +436,21 @@ EBITDA_FALLBACK_NOTE = (
     "It is also left out of the sector peer medians. EV/EBIT is shown instead.")
 
 
+def nci_caption(row, column: str, direction: str):
+    """How non-controlling interests enter the figure above, or None on a database whose rows predate the column.
+    `direction` is the bridge the tab shows: 'ev' (market cap -> enterprise value) or 'equity' (the reverse)."""
+    if column not in row.index:
+        return None
+    nci, known = row[column], pd.notna(row[column])
+    amount = f"non-controlling interests ({format_eur(nci)}, book value)" if known else "non-controlling interests"
+    bridge = (f"Enterprise value = market cap + net debt + {amount}" if direction == "ev"
+              else f"Equity value = enterprise value - net debt - {amount}")
+    why = ("the figures above count all of every subsidiary's business, and part of some subsidiaries belongs to "
+           "other owners")
+    none_shown = "" if known else (" This company's statements show no such interests, and none are counted.")
+    return f"{bridge}: {why}.{none_shown}"
+
+
 def peer_comparison_text(r):
     """The sector peer comparison sentence, or None when there are fewer than
     2 usable peers. Prefers the EV/EBITDA basis; a company whose EBITDA can't
@@ -486,6 +501,9 @@ def render_comps(df: pd.DataFrame, n_companies: int = 11):
     c1.metric("Enterprise Value", format_eur(r["ev_eur"]))
     c2.metric("Market Cap", format_eur(r["market_cap_eur"]))
     c3.metric("Net Debt", format_eur(r["net_debt_eur"]))
+    bridge = nci_caption(r, "nci_eur", "ev")
+    if bridge:
+        st.caption(bridge)
 
     c4, c5, c6 = st.columns(3)
     c4.metric("EV / EBITDA", f"{r['ev_ebitda']:.1f}x" if pd.notna(r["ev_ebitda"]) else "n/a")
@@ -606,6 +624,9 @@ def render_dcf(df: pd.DataFrame, market_risk: pd.DataFrame = None, projection: p
     c5.metric("Equity Value", format_eur(r["equity_value"]))
     c6.metric("% of EV from Terminal Value", format_pct_fraction(r["pct_ev_from_terminal"]))
 
+    bridge = nci_caption(r, "nci", "equity")
+    if bridge:
+        st.caption(bridge)
     if "beta_adjusted" in r.index and pd.notna(r["beta_adjusted"]):
         st.caption(f"Cost of equity = risk-free rate + beta x equity risk premium, with beta "
                    f"{r['beta_adjusted']:.2f}: the Market Risk tab's regression beta against STOXX Europe 600 "

@@ -7,8 +7,12 @@ Trading comps across the company universe: EV/EBITDA, EV/Sales, and P/E,
 in EUR, so Essity (SEK) and Shell (USD) sit in the same comps table as
 L'Oreal (EUR) without the multiples being distorted by currency.
 
-Enterprise Value = Market Cap (today, live) + Net Debt (latest fiscal
-year-end, from the pipeline's own data).
+Enterprise Value = Market Cap (today, live) + Net Debt + Non-controlling
+Interests (latest fiscal year-end, from the pipeline's own data).
+Revenue, EBITDA and EBIT count 100% of every subsidiary (IFRS 10), while the
+market cap prices only the parent's owners' share, so the other owners' share
+has to be in EV for a multiple to compare like with like. It is taken at book
+value, the figure the balance sheet prints; its market value is not published.
 
 WHY
 ---
@@ -175,7 +179,7 @@ def fetch_latest_fundamentals(engine, company_filter=None) -> pd.DataFrame:
     currencies = r11.reporting_currencies(facts)
     ratios["report_ccy"] = [currencies.get((int(c), int(y))) for c, y in zip(ratios["company_id"], ratios["year"])]
 
-    keep = ["company", "company_id", "year", "report_ccy", "_revenue", "_ebitda", "_net_debt", "_net_income",
+    keep = ["company", "company_id", "year", "report_ccy", "_revenue", "_ebitda", "_net_debt", "_nci", "_net_income",
             "_ebit", "_da_total"]
     df = ratios[keep].copy()
     # need at least revenue, ebitda, net_debt for EV/EBITDA and EV/Sales;
@@ -316,6 +320,23 @@ def is_ebitda_fallback(da_total) -> bool:
     return bool(pd.isna(da_total) or da_total == 0)
 
 
+def claim(nci) -> float:
+    """Non-controlling interests as an amount to add to (or take from) a bridge: 0 when the company's statements show
+    none. The stored column stays NULL in that case, and the dashboard says so (nci_caption in webapp/app.py)."""
+    return 0.0 if nci is None or pd.isna(nci) else float(nci)
+
+
+def enterprise_value(market_cap, net_debt, nci):
+    """What every provider of capital owns together: the parent's owners (market cap), the lenders (net debt) and the
+    subsidiaries' other owners (non-controlling interests). Net debt unknown -> EV unknown."""
+    return market_cap + net_debt + claim(nci)
+
+
+def equity_value(ev, net_debt, nci):
+    """enterprise_value backwards: what is left for the parent's owners. 22_dcf.py uses the same bridge."""
+    return ev - net_debt - claim(nci)
+
+
 def compute_multiples(ev_eur, revenue_eur, ebitda_eur, ebit_eur, market_cap_eur,
                       net_income_eur, ebitda_is_fallback: bool) -> dict:
     """The trading multiples for one company. EV/EBITDA is None (an explicit
@@ -364,7 +385,9 @@ def build_comps(fundamentals: pd.DataFrame, fx_lookup: dict) -> pd.DataFrame:
         net_debt_eur = fx18.to_eur(f["_net_debt"], filing_ccy, year, fx_lookup, "closing")
         net_income_eur = fx18.to_eur(f["_net_income"], filing_ccy, year, fx_lookup, "avg")
 
-        ev_eur = market_cap_eur + net_debt_eur
+        nci_eur = fx18.to_eur(f.get("_nci"), filing_ccy, year, fx_lookup, "closing")
+
+        ev_eur = enterprise_value(market_cap_eur, net_debt_eur, nci_eur)
 
         rows.append({
             # "sector" here is deliberately the STANDARDIZED sector_std,
@@ -377,7 +400,7 @@ def build_comps(fundamentals: pd.DataFrame, fx_lookup: dict) -> pd.DataFrame:
             # original, more precise per-company text.
             "company": company, "sector": f.get("sector_std"), "sector_detail": f.get("sector_detail"),
             "year": year, "ticker": ticker, "quote_ccy": quote_ccy, "report_ccy": filing_ccy,
-            "market_cap_eur": market_cap_eur, "net_debt_eur": net_debt_eur,
+            "market_cap_eur": market_cap_eur, "net_debt_eur": net_debt_eur, "nci_eur": nci_eur,
             "ev_eur": ev_eur, "revenue_eur": revenue_eur,
             # EBITDA that is really EBIT is not stored as EBITDA
             "ebitda_eur": None if fallback else ebitda_eur,
@@ -467,7 +490,7 @@ def add_implied_valuation(comps: pd.DataFrame) -> pd.DataFrame:
                 premium.append(None)
                 continue
             implied_ev = peer_median_multiple * own
-            implied_equity = implied_ev - row["net_debt_eur"]
+            implied_equity = equity_value(implied_ev, row["net_debt_eur"], row.get("nci_eur"))
             implied.append(implied_ev)
             if implied_equity and implied_equity > 0:
                 premium.append((row["market_cap_eur"] / implied_equity - 1) * 100)
@@ -576,7 +599,7 @@ def save_to_db(engine, comps: pd.DataFrame) -> int:
                 continue
             conn.execute(text("""
                 INSERT INTO valuation
-                    (company, company_id, sector, year, ticker, market_cap_eur, net_debt_eur, ev_eur,
+                    (company, company_id, sector, year, ticker, market_cap_eur, net_debt_eur, nci_eur, ev_eur,
                      revenue_eur, ebitda_eur, ebit_eur, ebitda_is_fallback, net_income_eur,
                      ev_ebitda, ev_ebit, ev_sales, pe,
                      ev_ebitda_sector_median, n_peers_in_sector, implied_ev_from_peers,
@@ -584,14 +607,15 @@ def save_to_db(engine, comps: pd.DataFrame) -> int:
                      implied_ev_from_peers_ebit, premium_vs_peers_ebit_pct,
                      fwd_ev_ebitda, fwd_ev_sales, computed_at)
                 VALUES
-                    (:company, :company_id, :sector, :year, :ticker, :mc, :nd, :ev, :rev, :ebitda,
+                    (:company, :company_id, :sector, :year, :ticker, :mc, :nd, :nci, :ev, :rev, :ebitda,
                      :ebit, :fallback, :ni, :evebitda, :evebit, :evsales, :pe, :sectmed, :npeers, :impliedev, :premium,
                      :sectmed_ebit, :npeers_ebit, :impliedev_ebit, :premium_ebit,
                      :fwdevebitda, :fwdevsales, now())
                 ON CONFLICT (company_id, year)
                 DO UPDATE SET company = EXCLUDED.company, ticker = EXCLUDED.ticker, sector = EXCLUDED.sector,
                               market_cap_eur = EXCLUDED.market_cap_eur,
-                              net_debt_eur = EXCLUDED.net_debt_eur, ev_eur = EXCLUDED.ev_eur,
+                              net_debt_eur = EXCLUDED.net_debt_eur, nci_eur = EXCLUDED.nci_eur,
+                              ev_eur = EXCLUDED.ev_eur,
                               revenue_eur = EXCLUDED.revenue_eur, ebitda_eur = EXCLUDED.ebitda_eur,
                               ebit_eur = EXCLUDED.ebit_eur, ebitda_is_fallback = EXCLUDED.ebitda_is_fallback,
                               net_income_eur = EXCLUDED.net_income_eur, ev_ebitda = EXCLUDED.ev_ebitda,
@@ -608,7 +632,7 @@ def save_to_db(engine, comps: pd.DataFrame) -> int:
                               computed_at = now()
             """), sql_params({
                 "company": r["company"], "company_id": company_id, "sector": r.get("sector"), "year": int(r["year"]),
-                "ticker": r["ticker"], "mc": r["market_cap_eur"], "nd": r["net_debt_eur"],
+                "ticker": r["ticker"], "mc": r["market_cap_eur"], "nd": r["net_debt_eur"], "nci": r.get("nci_eur"),
                 "ev": r["ev_eur"], "rev": r["revenue_eur"], "ebitda": r["ebitda_eur"],
                 "ebit": r.get("ebit_eur"), "fallback": bool(r.get("ebitda_is_fallback", False)),
                 "ni": r["net_income_eur"], "evebitda": r["ev_ebitda"], "evebit": r.get("ev_ebit"),

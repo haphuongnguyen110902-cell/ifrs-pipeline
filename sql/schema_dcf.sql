@@ -19,3 +19,7 @@ CREATE TABLE IF NOT EXISTS dcf_valuation (
 ALTER TABLE dcf_valuation ADD COLUMN IF NOT EXISTS beta_raw NUMERIC;
 ALTER TABLE dcf_valuation ADD COLUMN IF NOT EXISTS beta_adjusted NUMERIC;
 ALTER TABLE dcf_valuation ADD COLUMN IF NOT EXISTS beta_source TEXT;
+
+-- non-controlling interests (book value) taken out of enterprise_value, with net debt, to reach equity_value since
+-- 2026-12-07; NULL = the company's statements show none and do not prove there are none, so none was taken out
+ALTER TABLE dcf_valuation ADD COLUMN IF NOT EXISTS nci NUMERIC;

@@ -251,7 +251,7 @@ def fetch_base_year(engine, company: str) -> dict:
     return {
         "company": company, "base_year": latest_year,
         "revenue": latest["_revenue"], "ebit": latest["_ebit"],
-        "net_debt": latest["_net_debt"], "da_total": da_final,
+        "net_debt": latest["_net_debt"], "nci": latest["_nci"], "da_total": da_final,
         "da_total_is_fallback": da_is_fallback,
         "gross_margin": latest["gross_margin"], "operating_margin": latest["operating_margin"],
         "currency": base_currency,

@@ -186,7 +186,8 @@ def build_reconciliation(data: dict) -> dict:
     # to plain float right here, once, rather than at each later use site.
     market_ev = valuation.get("ev_eur") if valuation else None
     if _real(market_ev):
-        rows.append(("Actual market EV", float(market_ev), "today's market cap + latest net debt"))
+        rows.append(("Actual market EV", float(market_ev),
+                     "market cap + latest net debt + non-controlling interests"))
 
     if dcf is not None and _real(dcf.get("enterprise_value")):
         rows.append(("DCF Enterprise Value", float(dcf["enterprise_value"]),

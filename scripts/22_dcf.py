@@ -5,7 +5,9 @@ WHAT
 ----
 A DCF valuation: WACC built up via CAPM, unlevered Free Cash Flow (FCFF)
 projected forward, terminal value (Gordon growth), all discounted back
-to today's Enterprise Value, then Equity Value = EV - today's net debt.
+to today's Enterprise Value, then Equity Value = EV - net debt -
+non-controlling interests (the free cash flow counts 100% of every
+subsidiary; part of it belongs to their other owners).
 Cross-checked against Phase 4's trading comps and precedent transaction
 ranges - three methods converging (or clearly not, and why) is the
 actual valuation deliverable, not any one method alone.
@@ -124,6 +126,8 @@ def convert_base_to_eur(base: dict, currency: str, fx_lookup: dict) -> dict:
         ("inventory", "closing"), ("payables", "closing"),
     ]:
         b[field] = fx18.to_eur(base[field], currency, year, fx_lookup, rate_type)
+    if base.get("nci") is not None:
+        b["nci"] = fx18.to_eur(base["nci"], currency, year, fx_lookup, "closing")
     b["history_revenue"] = [
         fx18.to_eur(v, currency, y, fx_lookup, "avg")
         for y, v in zip(base["history_years"], base["history_revenue"])
@@ -282,7 +286,7 @@ def _get_company_id(conn, company: str):
     return row[0] if row else None
 
 
-def save_to_db(engine, company, base_year, wacc_info, dcf_result, equity_value, share_price_implied) -> None:
+def save_to_db(engine, company, base_year, wacc_info, dcf_result, equity_value, nci=None) -> None:
     with engine.begin() as conn:
         company_id = _get_company_id(conn, company)
         if company_id is None:
@@ -291,16 +295,16 @@ def save_to_db(engine, company, base_year, wacc_info, dcf_result, equity_value, 
         conn.execute(text("""
             INSERT INTO dcf_valuation
                 (company, company_id, base_year, wacc, cost_of_equity, after_tax_cost_of_debt,
-                 enterprise_value, equity_value, pct_ev_from_terminal, beta_raw, beta_adjusted, beta_source,
+                 enterprise_value, equity_value, nci, pct_ev_from_terminal, beta_raw, beta_adjusted, beta_source,
                  computed_at)
             VALUES
-                (:company, :company_id, :base_year, :wacc, :coe, :cod, :ev, :eq, :pct, :beta_raw, :beta_adj,
+                (:company, :company_id, :base_year, :wacc, :coe, :cod, :ev, :eq, :nci, :pct, :beta_raw, :beta_adj,
                  :beta_src, now())
             ON CONFLICT (company_id, base_year)
             DO UPDATE SET company = EXCLUDED.company, wacc = EXCLUDED.wacc, cost_of_equity = EXCLUDED.cost_of_equity,
                           after_tax_cost_of_debt = EXCLUDED.after_tax_cost_of_debt,
                           enterprise_value = EXCLUDED.enterprise_value,
-                          equity_value = EXCLUDED.equity_value,
+                          equity_value = EXCLUDED.equity_value, nci = EXCLUDED.nci,
                           pct_ev_from_terminal = EXCLUDED.pct_ev_from_terminal, beta_raw = EXCLUDED.beta_raw,
                           beta_adjusted = EXCLUDED.beta_adjusted, beta_source = EXCLUDED.beta_source,
                           computed_at = now()
@@ -308,6 +312,7 @@ def save_to_db(engine, company, base_year, wacc_info, dcf_result, equity_value, 
             "company": company, "company_id": company_id, "base_year": base_year, "wacc": float(wacc_info["wacc"]),
             "coe": float(wacc_info["cost_of_equity"]), "cod": float(wacc_info["after_tax_cost_of_debt"]),
             "ev": float(dcf_result["enterprise_value"]), "eq": float(equity_value),
+            "nci": None if nci is None or pd.isna(nci) else float(nci),
             "beta_raw": wacc_info.get("beta_raw"), "beta_adj": wacc_info.get("beta_adjusted"),
             "beta_src": wacc_info.get("beta_source"),
             "pct": float(dcf_result["pct_of_ev_from_terminal"]),
@@ -428,12 +433,14 @@ if __name__ == "__main__":
         fcff_df["year"].tolist(), fcff_df["fcff"].tolist(),
         wacc_info["wacc"], args.terminal_growth, base["base_year"])
 
-    equity_value = dcf_result["enterprise_value"] - base["net_debt"]
+    equity_value = val19.equity_value(dcf_result["enterprise_value"], base["net_debt"], base.get("nci"))
 
     print(f"\nEnterprise Value: EUR {dcf_result['enterprise_value']:,.0f}")
     print(f"  (of which {dcf_result['pct_of_ev_from_terminal']:.0%} from terminal value - "
           f"a DCF is mostly a bet on the terminal assumption, not the explicit forecast)")
-    print(f"Less: Net Debt today (EUR {base['net_debt']:,.0f})")
+    print(f"Less: Net Debt, FY{base['base_year']} (EUR {base['net_debt']:,.0f})")
+    print(f"Less: Non-controlling interests, FY{base['base_year']} "
+          f"({'EUR {:,.0f}'.format(base['nci']) if pd.notna(base.get('nci')) else 'none shown in its statements'})")
     print(f"Equity Value: EUR {equity_value:,.0f}")
 
     print(f"\nCross-check against Phase 4 trading comps / precedents: "
@@ -450,7 +457,7 @@ if __name__ == "__main__":
 
     if not args.no_db:
         ensure_dcf_table(engine)
-        save_to_db(engine, args.company, base["base_year"], wacc_info, dcf_result, equity_value, None)
+        save_to_db(engine, args.company, base["base_year"], wacc_info, dcf_result, equity_value, base.get("nci"))
         print(f"\nWrote DCF result to database")
 
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
